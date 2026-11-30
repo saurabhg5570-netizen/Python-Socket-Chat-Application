@@ -6,87 +6,142 @@ import threading
 HOST = "127.0.0.1"
 PORT = 5000
 
-# Store connected clients
+# Store connected clients and usernames
 clients = []
 usernames = []
 
-# Lock prevents simultaneous changes to client lists
+# Lock for thread-safe client management
 lock = threading.Lock()
 
 
 # Send message to all connected clients
-def broadcast(message):
+def broadcast(message, sender=None):
     with lock:
-        for client in clients:
+        connected_clients = clients.copy()
+
+    for client in connected_clients:
+        if client != sender:
             try:
                 client.send(message)
-            except:
+            except OSError:
                 pass
 
 
-# Handle communication with one client
-def handle_client(client):
-    username = ""
+# Handle communication with each client
+def handle_client(client, address):
+
+    username = None
 
     try:
-        username = client.recv(1024).decode("utf-8")
+        # Receive username
+        username = client.recv(1024).decode("utf-8").strip()
 
+        if not username:
+            return
+
+        # Check duplicate username
         with lock:
+            if username in usernames:
+                client.send("Username already taken!".encode("utf-8"))
+                return
+
             clients.append(client)
             usernames.append(username)
 
         print(f"{username} joined the chat!")
 
-        broadcast(f"{username} joined the chat!".encode("utf-8"))
+        broadcast(
+            f"{username} joined the chat!".encode("utf-8"),
+            sender=client
+        )
 
+        # Receive messages continuously
         while True:
+
             message = client.recv(1024)
 
             if not message:
                 break
 
-            print(f"{username}: {message.decode('utf-8')}")
+            decoded_message = message.decode("utf-8").strip()
 
-            broadcast(f"{username}: ".encode("utf-8") + message)
+            # Handle exit command
+            if decoded_message.lower() == "/exit":
+                break
 
-    except:
-        pass
+            if decoded_message:
+                print(f"{username}: {decoded_message}")
+
+                broadcast(
+                    f"{username}: {decoded_message}".encode("utf-8"),
+                    sender=client
+                )
+
+    except (ConnectionResetError, OSError):
+        print(f"Connection lost: {address}")
 
     finally:
+
+        # Remove client from connected lists
+        removed = False
+
         with lock:
             if client in clients:
                 index = clients.index(client)
-                clients.remove(client)
+                clients.pop(index)
                 usernames.pop(index)
+                removed = True
 
         client.close()
 
-        if username:
-            print(f"{username} left the chat.")
-            broadcast(f"{username} left the chat!".encode("utf-8"))
+        if removed and username:
+            print(f"{username} left the chat!")
+
+            broadcast(
+                f"{username} left the chat!".encode("utf-8")
+            )
 
 
-# Start the server
+# Start server
 def start_server():
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
-    server.bind((HOST, PORT))
-    server.listen()
+    server = socket.socket(
+        socket.AF_INET,
+        socket.SOCK_STREAM
+    )
 
-    print(f"Server is running on {HOST}:{PORT}")
-    print("Waiting for clients...")
+    server.setsockopt(
+        socket.SOL_SOCKET,
+        socket.SO_REUSEADDR,
+        1
+    )
 
-    while True:
-        client, address = server.accept()
+    try:
+        server.bind((HOST, PORT))
+        server.listen()
 
-        print(f"Connected with {address}")
+        print(f"Server running on {HOST}:{PORT}")
+        print("Waiting for clients...")
 
-        thread = threading.Thread(
-            target=handle_client,
-            args=(client,)
-        )
+        while True:
 
-        thread.start()
+            client, address = server.accept()
+
+            print(f"Connected with {address}")
+
+            thread = threading.Thread(
+                target=handle_client,
+                args=(client, address)
+            )
+
+            thread.start()
+
+    except KeyboardInterrupt:
+        print("\nServer shutting down...")
+
+    finally:
+        server.close()
 
 
-start_server()
+if __name__ == "__main__":
+    start_server()
